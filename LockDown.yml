@@ -110,6 +110,14 @@
           Exec=/usr/local/bin/start-plant-kiosk.sh
           Type=Application
 
+    - name: Ensure /usr/local/bin exists
+      ansible.builtin.file:
+        path: /usr/local/bin
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Create kiosk startup and watchdog script
       ansible.builtin.copy:
         dest: /usr/local/bin/start-plant-kiosk.sh
