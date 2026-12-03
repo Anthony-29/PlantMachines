@@ -1,0 +1,7 @@
+---
+- name: Ping Ubuntu desktops
+  hosts: desktops
+  gather_facts: false
+  tasks:
+    - name: Check SSH and Python connectivity
+      ansible.builtin.ping:
