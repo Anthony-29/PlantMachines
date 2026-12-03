@@ -1,0 +1,205 @@
+---
+- name: Lock down Ubuntu plant desktop to single-URL Chrome kiosk
+  hosts: desktops
+  become: true
+
+  vars:
+    kiosk_user: plant-kiosk
+    kiosk_url: "http://web64/cops/101/index/home//1"
+    allowed_host: "web64"
+
+  tasks:
+    - name: Check if Google Chrome is installed
+      ansible.builtin.stat:
+        path: /usr/bin/google-chrome-stable
+      register: chrome_bin
+
+    - name: Download Google Chrome .deb if not installed
+      ansible.builtin.get_url:
+        url: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+        dest: /tmp/google-chrome-stable_current_amd64.deb
+        mode: "0644"
+      when: not chrome_bin.stat.exists
+
+    - name: Install Google Chrome .deb
+      ansible.builtin.apt:
+        deb: /tmp/google-chrome-stable_current_amd64.deb
+        update_cache: true
+      when: not chrome_bin.stat.exists
+
+    - name: Install minimal kiosk window manager and utilities
+      ansible.builtin.apt:
+        name:
+          - openbox
+          - x11-xserver-utils
+          - unclutter
+        state: present
+        update_cache: true
+
+    - name: Create restricted kiosk user (no sudo, no extra groups)
+      ansible.builtin.user:
+        name: "{{ kiosk_user }}"
+        shell: /bin/bash
+        create_home: true
+        groups: ""
+        append: false
+        state: present
+
+    - name: Ensure Chrome managed policy directory exists
+      ansible.builtin.file:
+        path: /etc/opt/chrome/policies/managed
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy Chrome Enterprise Kiosk & URL Lockdown Policy
+      ansible.builtin.copy:
+        dest: /etc/opt/chrome/policies/managed/kiosk_policy.json
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          {
+            "HomepageLocation": "{{ kiosk_url }}",
+            "HomepageIsNewTabPage": false,
+            "RestoreOnStartup": 4,
+            "RestoreOnStartupURLs": [
+              "{{ kiosk_url }}"
+            ],
+            "URLBlocklist": [
+              "*"
+            ],
+            "URLAllowlist": [
+              "{{ allowed_host }}",
+              "http://{{ allowed_host }}/*"
+            ],
+            "DeveloperToolsAvailability": 2,
+            "IncognitoModeAvailability": 1,
+            "BrowserAddPersonEnabled": false,
+            "BrowserGuestModeEnabled": false,
+            "BookmarkBarEnabled": false,
+            "EditBookmarksEnabled": false,
+            "DefaultBrowserSettingEnabled": false,
+            "PasswordManagerEnabled": false,
+            "AutofillAddressEnabled": false,
+            "AutofillCreditCardEnabled": false,
+            "DownloadRestrictions": 3,
+            "AllowDeletingBrowserHistory": false,
+            "SavingBrowserHistoryDisabled": true,
+            "TaskManagerEndProcessEnabled": false,
+            "ExtensionInstallBlocklist": [
+              "*"
+            ],
+            "TranslateEnabled": false,
+            "SpellcheckEnabled": false,
+            "PromotionsEnabled": false,
+            "MetricsReportingEnabled": false
+          }
+
+    - name: Create custom Kiosk XSession desktop entry
+      ansible.builtin.copy:
+        dest: /usr/share/xsessions/plant-kiosk.desktop
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Desktop Entry]
+          Name=Plant Kiosk
+          Comment=Locked Google Chrome Kiosk Session
+          Exec=/usr/local/bin/start-plant-kiosk.sh
+          Type=Application
+
+    - name: Create kiosk startup and watchdog script
+      ansible.builtin.copy:
+        dest: /usr/local/bin/start-plant-kiosk.sh
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          # Disable screen blanking and power saving
+          xset s off
+          xset -dpms
+          xset s noblank
+
+          # Start minimal window manager with no desktop/panel/menu
+          openbox &
+
+          # Hide idle mouse cursor after 3 seconds (optional - remove if touch/mouse needed)
+          unclutter -idle 3 -root &
+
+          # Auto-restart Chrome if closed or crashed
+          while true; do
+            rm -rf "/home/{{ kiosk_user }}/.config/google-chrome/Singleton*"
+            /usr/bin/google-chrome-stable \
+              --kiosk "{{ kiosk_url }}" \
+              --no-first-run \
+              --no-default-browser-check \
+              --disable-infobars \
+              --disable-session-crashed-bubble \
+              --disable-features=TranslateUI \
+              --overscroll-history-navigation=0 \
+              --check-for-update-interval=31536000
+            sleep 1
+          done
+
+    - name: Configure Openbox to strip all right-click menus and keyboard shortcuts
+      ansible.builtin.file:
+        path: "/home/{{ kiosk_user }}/.config/openbox"
+        state: directory
+        owner: "{{ kiosk_user }}"
+        group: "{{ kiosk_user }}"
+        mode: "0755"
+
+    - name: Write empty Openbox rc.xml to block Alt+F4, Alt+Tab, Super, and menus
+      ansible.builtin.copy:
+        dest: "/home/{{ kiosk_user }}/.config/openbox/rc.xml"
+        owner: "{{ kiosk_user }}"
+        group: "{{ kiosk_user }}"
+        mode: "0644"
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <openbox_config xmlns="http://openbox.org/3.4/rc">
+            <keyboard/>
+            <mouse/>
+            <applications>
+              <application class="*">
+                <decor>no</decor>
+                <maximized>true</maximized>
+              </application>
+            </applications>
+          </openbox_config>
+
+    - name: Set default session for kiosk user via AccountsService
+      ansible.builtin.copy:
+        dest: "/var/lib/AccountsService/users/{{ kiosk_user }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [User]
+          Session=plant-kiosk
+          XSession=plant-kiosk
+          SystemAccount=false
+
+    - name: Enable GDM3 automatic login for kiosk user
+      ansible.builtin.blockinfile:
+        path: /etc/gdm3/custom.conf
+        marker: "# {mark} ANSIBLE MANAGED KIOSK AUTOLOGIN"
+        insertafter: '^\[daemon\]'
+        block: |
+          AutomaticLoginEnable=true
+          AutomaticLogin={{ kiosk_user }}
+
+    - name: Disable virtual TTY switching (Ctrl+Alt+F1..F6) in Xorg
+      ansible.builtin.copy:
+        dest: /etc/X11/xorg.conf.d/10-disable-vt-switch.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          Section "ServerFlags"
+              Option "DontVTSwitch" "true"
+              Option "DontZap" "true"
+          EndSection
