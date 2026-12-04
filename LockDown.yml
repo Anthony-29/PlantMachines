@@ -179,7 +179,7 @@
             </applications>
           </openbox_config>
 
-    - name: Set default session for kiosk user via AccountsService
+    - name: Set default X11 kiosk session for kiosk user via AccountsService
       ansible.builtin.copy:
         dest: "/var/lib/AccountsService/users/{{ kiosk_user }}"
         owner: root
@@ -188,10 +188,9 @@
         content: |
           [User]
           Session=plant-kiosk
-          XSession=plant-kiosk
           SystemAccount=false
 
-    - name: Enable GDM3 automatic login for kiosk user
+    - name: Enable GDM3 automatic login and disable Wayland for X11 kiosk
       ansible.builtin.blockinfile:
         path: /etc/gdm3/custom.conf
         marker: "# {mark} ANSIBLE MANAGED KIOSK AUTOLOGIN"
@@ -199,6 +198,7 @@
         block: |
           AutomaticLoginEnable=true
           AutomaticLogin={{ kiosk_user }}
+          WaylandEnable=false
 
     - name: Disable virtual TTY switching (Ctrl+Alt+F1..F6) in Xorg
       ansible.builtin.copy:
